@@ -473,52 +473,56 @@ class VibeVoiceCollator:
             )
 
             # Semantic features
-            if (
-                self.compute_semantics
-                and hasattr(self.processor, "semantic_tokenizer")
-                and self.processor.semantic_tokenizer is not None
-            ):
-                sem_feats: List[np.ndarray] = []
-                for w in all_speech_waveforms:
-                    try:
-                        # Expect [T, D]  where T ≈ ceil(len(w)/compress_ratio)
-                        sem = self.processor.semantic_tokenizer.encode(w)
-                        sem = np.asarray(sem, dtype=np.float32)
-                    except Exception:
-                        sem = np.zeros((0, self.semantic_vae_dim), dtype=np.float32)
-                    if sem.ndim != 2:
-                        raise RuntimeError(
-                            f"Semantic tokenizer returned unexpected shape {sem.shape}. Expect [T, D]."
-                        )
-                    L = sem.shape[0]
-                    D = sem.shape[1]
-                    if D != self.semantic_vae_dim:
-                        if D < self.semantic_vae_dim:
-                            pad_d = np.zeros(
-                                (L, self.semantic_vae_dim - D), dtype=np.float32
+            if self.compute_semantics:
+                # Semantic features are requested for training
+                if (
+                    hasattr(self.processor, "semantic_tokenizer")
+                    and self.processor.semantic_tokenizer is not None
+                ):
+                    sem_feats: List[np.ndarray] = []
+                    for w in all_speech_waveforms:
+                        try:
+                            # Expect [T, D]  where T ≈ ceil(len(w)/compress_ratio)
+                            sem = self.processor.semantic_tokenizer.encode(w)
+                            sem = np.asarray(sem, dtype=np.float32)
+                        except Exception:
+                            sem = np.zeros((0, self.semantic_vae_dim), dtype=np.float32)
+                        if sem.ndim != 2:
+                            raise RuntimeError(
+                                f"Semantic tokenizer returned unexpected shape {sem.shape}. Expect [T, D]."
                             )
-                            sem = np.concatenate([sem, pad_d], axis=1)
-                        else:
-                            sem = sem[:, : self.semantic_vae_dim]
-                    if L < max_latent_len:
-                        pad = np.zeros(
-                            (max_latent_len - L, self.semantic_vae_dim),
-                            dtype=np.float32,
-                        )
-                        sem = np.concatenate([sem, pad], axis=0)
-                    elif L > max_latent_len:
-                        sem = sem[:max_latent_len]
-                    sem_feats.append(sem.astype(np.float32))
-                speech_semantic_tensors = torch.tensor(
-                    np.stack(sem_feats, axis=0), dtype=torch.float32
-                )
+                        L = sem.shape[0]
+                        D = sem.shape[1]
+                        if D != self.semantic_vae_dim:
+                            if D < self.semantic_vae_dim:
+                                pad_d = np.zeros(
+                                    (L, self.semantic_vae_dim - D), dtype=np.float32
+                                )
+                                sem = np.concatenate([sem, pad_d], axis=1)
+                            else:
+                                sem = sem[:, : self.semantic_vae_dim]
+                        if L < max_latent_len:
+                            pad = np.zeros(
+                                (max_latent_len - L, self.semantic_vae_dim),
+                                dtype=np.float32,
+                            )
+                            sem = np.concatenate([sem, pad], axis=0)
+                        elif L > max_latent_len:
+                            sem = sem[:max_latent_len]
+                        sem_feats.append(sem.astype(np.float32))
+                    speech_semantic_tensors = torch.tensor(
+                        np.stack(sem_feats, axis=0), dtype=torch.float32
+                    )
+                else:
+                    # Semantic tokenizer unavailable while semantics are required for training.
+                    # Raise to avoid silently degrading alignment with zeroed features.
+                    raise RuntimeError(
+                        "Semantic features are required but could not be computed. "
+                        "Ensure processor.semantic_tokenizer is available or precompute and provide features."
+                    )
             else:
-                # Semantic tokenizer unavailable while semantics are required for training.
-                # Raise to avoid silently degrading alignment with zeroed features.
-                raise RuntimeError(
-                    "Semantic features are required but could not be computed. "
-                    "Ensure processor.semantic_tokenizer is available or precompute and provide features."
-                )
+                # Semantic features not requested - training will proceed without them
+                speech_semantic_tensors = None
         else:
             speech_tensors_tensor = None
             speech_masks_tensor = None
