@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from datasets import load_dataset, DatasetDict, VerificationMode
+from datasets import load_dataset, load_from_disk, DatasetDict, VerificationMode
 
 from transformers import (
     HfArgumentParser,
@@ -156,7 +156,12 @@ class DataArguments:
     eval_split_name: Optional[str] = field(default="validation")
     text_column_name: str = field(default="text")
     audio_column_name: str = field(default="audio")
-    voice_prompts_column_name: Optional[str] = field(default="voice_prompts")
+    voice_prompts_column_name: Optional[str] = field(
+        default=None,
+        metadata={
+            "help": "Column name for voice prompts. If None, voice prompts are completely disabled (equivalent to --disable_prefill during inference)."
+        },
+    )
     eval_split_size: float = field(default=0.0)
     ignore_verifications: bool = field(default=False)
     max_length: Optional[int] = field(default=None)
@@ -667,25 +672,57 @@ def main() -> None:
             raise ValueError(
                 "Provide --dataset_name (HF datasets) or use --train_jsonl/--validation_jsonl for local files."
             )
-        raw = load_dataset(
-            data_args.dataset_name,
-            data_args.dataset_config_name,
-            verification_mode=verification_mode,
-            cache_dir=model_args.cache_dir,
-        )
+
+        # Check if dataset_name is a local path to a saved dataset (from save_to_disk)
+        if os.path.exists(data_args.dataset_name) and os.path.isdir(data_args.dataset_name):
+            # Check if this looks like a dataset saved with save_to_disk
+            dataset_info_path = os.path.join(data_args.dataset_name, "dataset_info.json")
+            dataset_dict_path = os.path.join(data_args.dataset_name, "dataset_dict.json")
+
+            if os.path.exists(dataset_info_path) or os.path.exists(dataset_dict_path):
+                logger.info(f"Loading dataset from local disk: {data_args.dataset_name}")
+                raw = load_from_disk(data_args.dataset_name)
+            else:
+                # Try as a regular HF dataset directory (e.g., with arrow files)
+                raw = load_dataset(
+                    data_args.dataset_name,
+                    data_args.dataset_config_name,
+                    verification_mode=verification_mode,
+                    cache_dir=model_args.cache_dir,
+                )
+        else:
+            # Load from HuggingFace Hub
+            raw = load_dataset(
+                data_args.dataset_name,
+                data_args.dataset_config_name,
+                verification_mode=verification_mode,
+                cache_dir=model_args.cache_dir,
+            )
 
     # Disable audio decoding - pass paths as strings to collator where librosa handles all formats (including .mp3)
-    from datasets import Audio as AudioFeature
+    from datasets import Audio as AudioFeature, Dataset
 
-    if data_args.audio_column_name in raw[data_args.train_split_name].features:
-        raw = raw.cast_column(data_args.audio_column_name, AudioFeature(decode=False))
+    # Handle both Dataset and DatasetDict cases
+    if isinstance(raw, Dataset):
+        # Single dataset loaded directly (e.g., from save_to_disk on a Dataset)
+        logger.info("Loaded a single Dataset (not DatasetDict). Using it as training data.")
+        if data_args.audio_column_name in raw.features:
+            raw = raw.cast_column(data_args.audio_column_name, AudioFeature(decode=False))
+        train_ds = raw
+        eval_ds = None
+    else:
+        # DatasetDict case (the usual case)
+        if data_args.audio_column_name in raw[data_args.train_split_name].features:
+            raw = raw.cast_column(data_args.audio_column_name, AudioFeature(decode=False))
+        train_ds = raw[data_args.train_split_name]
+        eval_ds = None
+        if training_args.do_eval:
+            if data_args.eval_split_name and data_args.eval_split_name in raw:
+                eval_ds = raw[data_args.eval_split_name]
 
-    train_ds = raw[data_args.train_split_name]
-    eval_ds = None
-    if training_args.do_eval:
-        if data_args.eval_split_name and data_args.eval_split_name in raw:
-            eval_ds = raw[data_args.eval_split_name]
-        elif (
+    # Split train into train/eval if needed
+    if training_args.do_eval and eval_ds is None:
+        if (
             data_args.eval_split_size
             and data_args.eval_split_size > 0
             and len(train_ds) > 1
@@ -694,6 +731,18 @@ def main() -> None:
                 test_size=data_args.eval_split_size, seed=training_args.seed
             )
             train_ds, eval_ds = split["train"], split["test"]
+
+    # Log voice prompt configuration
+    if data_args.voice_prompts_column_name is None:
+        logger.info(
+            "Voice prompts DISABLED: voice_prompts_column_name is None. "
+            "Training without voice cloning (use --disable_prefill during inference)."
+        )
+    else:
+        logger.info(
+            f"Voice prompts ENABLED: using column '{data_args.voice_prompts_column_name}' "
+            f"with drop_rate={data_args.voice_prompt_drop_rate}"
+        )
 
     train_dataset = VibeVoiceDataset(
         train_ds,

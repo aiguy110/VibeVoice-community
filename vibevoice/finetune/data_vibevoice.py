@@ -57,6 +57,12 @@ class VibeVoiceDataset:
         data["text"] = item[self.text_column]
         data["audio"] = item[self.audio_column]
 
+        # If voice_prompts_column is None, completely disable voice prompt handling
+        # This corresponds to training without voice cloning (--disable_prefill during inference)
+        if self.voice_prompts_column is None:
+            data["voice_prompts"] = None
+            return data
+
         user_provided_prompt = None
         if self.voice_prompts_column and self.voice_prompts_column in item:
             user_provided_prompt = item[self.voice_prompts_column]
