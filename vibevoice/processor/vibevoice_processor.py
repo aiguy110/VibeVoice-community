@@ -741,6 +741,11 @@ class VibeVoiceProcessor:
                 logger.warning(f"Could not parse line: '{line}'")
 
         if not parsed_lines:
+            logger.error(f"No valid speaker lines found in script!")
+            logger.error(f"Script type: {type(script)}")
+            logger.error(f"Script repr: {repr(script[:500] if len(script) > 500 else script)}")
+            logger.error(f"Script lines count: {len(lines)}")
+            logger.error(f"First few lines: {lines[:5] if len(lines) > 0 else 'NO LINES'}")
             raise ValueError("No valid speaker lines found in script")
 
         # Check if we need to normalize speaker IDs (only if all are > 0)

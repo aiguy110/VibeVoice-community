@@ -264,6 +264,18 @@ class VibeVoiceCollator:
 
         for ex in features:
             text: str = ex.get(self.text_field, "")
+
+            # Debug: Check for empty text and log details
+            if not text or not text.strip():
+                import logging
+                logger = logging.getLogger(__name__)
+                logger.error(f"Empty text found in batch!")
+                logger.error(f"Example keys: {ex.keys()}")
+                logger.error(f"text_field: {self.text_field}")
+                logger.error(f"text value: {repr(text)}")
+                logger.error(f"Full example (first 500 chars): {str(ex)[:500]}")
+                raise ValueError(f"Empty text found in batch at text_field='{self.text_field}'. Check dataset for empty entries.")
+
             voice_prompts: Optional[List[Union[str, np.ndarray, torch.Tensor]]] = (
                 ex.get(self.voice_prompts_field)
             )
