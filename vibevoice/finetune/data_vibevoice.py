@@ -212,14 +212,18 @@ def _load_audio_to_24k(
                 # Get file extension from path to preserve format info
                 ext = os.path.splitext(audio_path)[1] or ".mp3"
                 # Write bytes to temporary file
-                with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
-                    tmp.write(bytes_data)
-                    tmp_path = tmp.name
+                # Important: Must close the file before librosa reads it to ensure flush
+                tmp = tempfile.NamedTemporaryFile(suffix=ext, delete=False)
                 try:
+                    tmp.write(bytes_data)
+                    tmp.flush()  # Ensure all data is written
+                    tmp.close()  # Close file handle before librosa opens it
+                    tmp_path = tmp.name
                     wav, sr = librosa.load(tmp_path, sr=None, mono=True)
                     wav_out = _resample_if_needed(wav, int(sr), target_sr)
                 finally:
-                    os.unlink(tmp_path)
+                    if hasattr(tmp, "name") and os.path.exists(tmp.name):
+                        os.unlink(tmp.name)
             else:
                 raise FileNotFoundError(f"Audio file not found: {audio_path}")
         else:
@@ -268,13 +272,16 @@ class VibeVoiceCollator:
             # Debug: Check for empty text and log details
             if not text or not text.strip():
                 import logging
+
                 logger = logging.getLogger(__name__)
                 logger.error(f"Empty text found in batch!")
                 logger.error(f"Example keys: {ex.keys()}")
                 logger.error(f"text_field: {self.text_field}")
                 logger.error(f"text value: {repr(text)}")
                 logger.error(f"Full example (first 500 chars): {str(ex)[:500]}")
-                raise ValueError(f"Empty text found in batch at text_field='{self.text_field}'. Check dataset for empty entries.")
+                raise ValueError(
+                    f"Empty text found in batch at text_field='{self.text_field}'. Check dataset for empty entries."
+                )
 
             voice_prompts: Optional[List[Union[str, np.ndarray, torch.Tensor]]] = (
                 ex.get(self.voice_prompts_field)
