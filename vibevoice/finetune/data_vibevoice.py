@@ -179,6 +179,9 @@ def _load_audio_to_24k(
     target_sr: int = 24000,
     augment_with_silence: bool = False,
 ) -> np.ndarray:
+    import logging
+    logger = logging.getLogger(__name__)
+
     if isinstance(audio, np.ndarray):
         wav_out = audio.astype(np.float32)
     elif isinstance(audio, torch.Tensor):
@@ -188,6 +191,7 @@ def _load_audio_to_24k(
             raise RuntimeError(
                 "librosa is required to load audio file paths. Please pip install librosa."
             )
+        logger.debug(f"Loading audio from path: {audio}")
         wav, sr = librosa.load(audio, sr=None, mono=True)
         wav_out = _resample_if_needed(wav, int(sr), target_sr)
     elif isinstance(audio, dict) and "array" in audio and "sampling_rate" in audio:
@@ -202,6 +206,8 @@ def _load_audio_to_24k(
         import os
 
         audio_path = audio["path"]
+        logger.debug(f"Loading audio from dict with path: {audio_path}")
+
         # If path is relative and doesn't exist, try with bytes if available
         if not os.path.isabs(audio_path) and not os.path.exists(audio_path):
             if "bytes" in audio:
@@ -209,24 +215,53 @@ def _load_audio_to_24k(
                 import tempfile
 
                 bytes_data = audio["bytes"]
+                bytes_len = len(bytes_data) if bytes_data else 0
+                logger.info(f"Audio file not found at {audio_path}, using bytes data (size: {bytes_len} bytes)")
+
                 # Get file extension from path to preserve format info
                 ext = os.path.splitext(audio_path)[1] or ".mp3"
                 # Write bytes to temporary file
                 # Important: Must close the file before librosa reads it to ensure flush
                 tmp = tempfile.NamedTemporaryFile(suffix=ext, delete=False)
                 try:
+                    if bytes_len == 0:
+                        raise ValueError(f"Empty audio bytes for file: {audio_path}")
+
                     tmp.write(bytes_data)
                     tmp.flush()  # Ensure all data is written
                     tmp.close()  # Close file handle before librosa opens it
                     tmp_path = tmp.name
+                    logger.debug(f"Wrote {bytes_len} bytes to temp file: {tmp_path}")
+
+                    # Check if temp file exists and has content
+                    if not os.path.exists(tmp_path):
+                        raise FileNotFoundError(f"Temp file not created: {tmp_path}")
+
+                    tmp_size = os.path.getsize(tmp_path)
+                    logger.debug(f"Temp file size: {tmp_size} bytes")
+
+                    if tmp_size == 0:
+                        raise ValueError(f"Temp file is empty for audio: {audio_path}")
+
                     wav, sr = librosa.load(tmp_path, sr=None, mono=True)
                     wav_out = _resample_if_needed(wav, int(sr), target_sr)
+                except Exception as e:
+                    logger.error(f"Failed to load audio from bytes for {audio_path}")
+                    logger.error(f"  Bytes length: {bytes_len}")
+                    logger.error(f"  Extension: {ext}")
+                    logger.error(f"  Temp path: {tmp.name if hasattr(tmp, 'name') else 'unknown'}")
+                    logger.error(f"  Error: {e}")
+                    raise RuntimeError(
+                        f"Failed to load audio from bytes for {audio_path} "
+                        f"(bytes_len={bytes_len}, ext={ext}): {e}"
+                    ) from e
                 finally:
                     if hasattr(tmp, "name") and os.path.exists(tmp.name):
                         os.unlink(tmp.name)
             else:
                 raise FileNotFoundError(f"Audio file not found: {audio_path}")
         else:
+            logger.debug(f"Loading audio directly from path: {audio_path}")
             wav, sr = librosa.load(audio_path, sr=None, mono=True)
             wav_out = _resample_if_needed(wav, int(sr), target_sr)
     else:
@@ -255,7 +290,11 @@ class VibeVoiceCollator:
     voice_prompt_drop_rate: float = 0.0
 
     def __call__(self, features: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        import logging
+        logger = logging.getLogger(__name__)
+
         batch_size = len(features)
+        logger.debug(f"Processing batch of {batch_size} examples")
 
         sample_input_ids: List[List[int]] = []
         sample_attention_masks: List[List[int]] = []
@@ -266,7 +305,8 @@ class VibeVoiceCollator:
         all_speech_latent_lengths: List[int] = []
         per_segment_is_target: List[bool] = []
 
-        for ex in features:
+        for idx, ex in enumerate(features):
+            logger.debug(f"Processing example {idx + 1}/{batch_size}")
             text: str = ex.get(self.text_field, "")
 
             # Debug: Check for empty text and log details
@@ -319,9 +359,29 @@ class VibeVoiceCollator:
                 )
             speech_input_mask_list = speech_input_mask[0].tolist()
 
-            wav_target = _load_audio_to_24k(
-                target_audio, target_sr=24000, augment_with_silence=True
-            )
+            # Log information about the audio being loaded
+            logger.debug(f"  Loading target audio for example {idx + 1}")
+            logger.debug(f"  Text: {text[:100]}..." if len(text) > 100 else f"  Text: {text}")
+            if isinstance(target_audio, dict):
+                logger.debug(f"  Audio type: dict with keys {target_audio.keys()}")
+                if "path" in target_audio:
+                    logger.debug(f"  Audio path: {target_audio['path']}")
+                if "bytes" in target_audio:
+                    bytes_len = len(target_audio["bytes"]) if target_audio["bytes"] else 0
+                    logger.debug(f"  Audio bytes length: {bytes_len}")
+            else:
+                logger.debug(f"  Audio type: {type(target_audio)}")
+
+            try:
+                wav_target = _load_audio_to_24k(
+                    target_audio, target_sr=24000, augment_with_silence=True
+                )
+                logger.debug(f"  Successfully loaded audio, length: {len(wav_target)} samples")
+            except Exception as e:
+                logger.error(f"FAILED to load audio for example {idx + 1}/{batch_size}")
+                logger.error(f"  Text: {text}")
+                logger.error(f"  Audio info: {target_audio if not isinstance(target_audio, dict) else {k: v if k != 'bytes' else f'<{len(v)} bytes>' for k, v in target_audio.items()}}")
+                raise
             # Prefer exact frame count from acoustic tokenizer if available; fallback to compress ratio
             target_latent_len = None
             try:
